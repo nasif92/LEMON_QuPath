@@ -194,6 +194,76 @@ Fusion loses most on slides from cases RDS24-012921 and FHS24-019049, which are 
 
 Training accuracy at the end of training is 0.984 for fusion and 0.960 for QuPath all; the extra fit does not carry to the reference slides.
 
+## Follow-up tests (27 November)
+
+Ki67 only unless stated. QuPath features are `all_derived` (108); fusion uses the two-scale 10 + 50 µm ViT-S/8 embeddings (768 dims, 876 inputs) unless stated. Cross-validation uses the training slides only; the reference slides were scored once per setting and not used to choose anything.
+
+### Accuracy by annotation phase (cross-validation)
+
+Slide-mean accuracy of the held-out slides, pooled over the three stains, grouped by the annotation phase of the slide (column order as printed by `cv.py`; the number of slides per phase is not yet recorded here).
+
+| Setting, input | Phase 1 | Phase 2 | Phase 3 |
+| --- | --- | --- | --- |
+| 10 µm, QuPath | 0.9635 | 0.8575 | 0.7935 |
+| 10 µm, LEMON alone | 0.9320 | 0.8657 | 0.8143 |
+| 10 µm, fusion | 0.9635 | 0.8773 | 0.8263 |
+| 10 + 50 µm, QuPath (3 seeds) | 0.9581 | 0.8499 | 0.7827 |
+| 10 + 50 µm, LEMON alone (3 seeds) | 0.9630 | 0.8780 | 0.8634 |
+| 10 + 50 µm, fusion (3 seeds) | 0.9728 | 0.8859 | 0.8574 |
+
+With the two-scale input, fusion beats QuPath by +1.5 points on phase 1, +3.6 on phase 2 and +7.5 on phase 3, so most of the cross-validation gain comes from the later phases. LEMON alone beats QuPath by 8 points on phase 3, which is the opposite of its behaviour on the reference slides.
+
+### Wider first layer (reference slides, seed 42)
+
+10 µm fusion (492 inputs), uncentred.
+
+| Hidden layers | Ki67 slide-mean | Final training accuracy |
+| --- | --- | --- |
+| 96, 48, 24, 12, 6 (default) | 0.851 | about 0.985 |
+| 512, 96, 48, 24, 12, 6 | 0.840 | 0.967 |
+| 512, 128, 96, 48, 24, 12, 6 | 0.847 | 0.964 |
+
+No gain, and the wider networks fit the training set less, not more. The narrow first layer is not what limits the embeddings. One seed on six slides, so differences under about one point are noise.
+
+### Whole-slide centring (Ki67)
+
+Each slide's mean QuPath feature values, computed over every detection on the slide (no labels), are subtracted from its nuclei after the global z-score (`train.py --slide_norm center --slide_norm_stats all`). Only the QuPath block is centred; the LEMON columns are unchanged, since there are no embeddings for all detections. Three seeds (42, 43, 44).
+
+| Test | QuPath, centred | Fusion, centred | Difference | Slides better | p |
+| --- | --- | --- | --- | --- | --- |
+| Reference slides (6) | 87.29 | 87.92 | +0.64 | 4/6 | 0.53 |
+| Cross-validation (28 training slides) | 85.24 | 92.00 | +6.76 | 24/28 | < 0.001 |
+
+Centring raises QuPath on the reference slides by about 3 to 4 points and does not change the pattern: LEMON gains strongly in cross-validation and ties on the reference slides. The centred QuPath and fusion numbers match the set-transformer project's `mlp_norm` (87.29) and `fus_mlp_norm` (87.84).
+
+### Case-leakage check (Ki67)
+
+The 28 Ki67 training slides come from 28 different cases, so no case is split across cross-validation folds. Case leakage does not explain the cross-validation gain.
+
+### Random same-slide group size, set transformer (cross-validation, seed 42)
+
+`train_partition.py --shuffle_sets`, QuPath input, same folds as the MLP runs.
+
+| Model | Uncentred | Centred |
+| --- | --- | --- |
+| MLP | 84.65 | 85.07 |
+| Set transformer, groups of 48 | 87.93 | 87.97 |
+| Set transformer, groups of 96 | 87.72 | 87.96 |
+| Set transformer, groups of 128 | 87.10 | 87.20 |
+
+Larger groups do not help, and centring does not change the set model (it already compares nuclei within their slide). The gain over the uncentred MLP is about +3 points (48: +3.28, p = 0.044; seven comparisons on one seed, so not conclusive).
+
+### Which gains carry from cross-validation to the reference slides (Ki67)
+
+| Idea | Gain in cross-validation | Gain on reference slides |
+| --- | --- | --- |
+| Whole-slide centring, MLP | +0.4 | +4.2 |
+| Random same-slide groups of 48 | +3.3 | +2.7 |
+| Spatial groups of 32 | +5.7 | -0.03 |
+| LEMON fusion, centred | +6.8 | +0.6 |
+
+Reference figures for the set models come from the set-transformer project (3 seeds); cross-validation figures for them are seed 42. Gains based on slide-relative statistics carry over; gains based on the tissue around a nucleus (LEMON, spatial groups) do not. One explanation is that the training annotations are large single-class regions, so surrounding tissue predicts the region label within the training slides; this is a hypothesis and has not been tested.
+
 ## Earlier QuPath-only experiments (Ki67)
 
 Neighbourhood features carry most of the signal in QuPath alone, and no mixture-of-experts variant beat a single MLP. Ki67 slide-mean accuracy on the same 6 reference slides, 3 seeds, trained on 28 slides with no holdout.
@@ -220,6 +290,8 @@ Cross-validation supports a LEMON gain and the reference slides do not; both res
 3. LEMON alone beats QuPath's own-nucleus features in cross-validation (+5.3 points, p < 0.001) and beats all 108 QuPath features (0.898 against 0.858). On the reference slides at 10 µm it was +2.3 over own-nucleus features.
 4. Crop size matters for LEMON alone and little for fusion: LEMON alone rises from 0.867 (10 µm) to 0.884 (30 µm); fusion plateaus near 0.892 from 15 µm up. Combining 10 and 50 µm gives the best cross-validation result for every stain (fusion 0.904).
 5. PCA to 32 components lowers accuracy in every comparison; keep the full embedding.
+6. Whole-slide centring of the QuPath features does not close the gap (Ki67): fusion is +6.8 points over centred QuPath in cross-validation (p < 0.001) and +0.6 on the reference slides (p = 0.53). Centring itself adds about 3 to 4 points on the reference slides.
+7. A wider first layer, a larger ViT-B/8 encoder and PCA all fail to improve the reference result, and the Ki67 training slides contain no repeated cases. Gains that rely on slide-relative statistics carry to the reference slides; gains that rely on surrounding tissue do not.
 
 **Limits.**
 
@@ -239,3 +311,6 @@ Cross-validation supports a LEMON gain and the reference slides do not; both res
 - Compare against another frozen encoder to see how much of the gain is specific to LEMON.
 - Decide whether to score a subsample of the labelled-binary nuclei.
 - Decide whether to report the per-stain or combined-stain own-nucleus baseline.
+- Run whole-slide centring for ER and PR in this project (only Ki67 so far).
+- Boundary split: compare fusion and QuPath on nuclei near the other class against nuclei deep inside a region, in cross-validation and on the reference slides, to test whether LEMON's cross-validation gain comes from the annotation layout.
+- Record the number of slides per annotation phase, and check the cross-validation gain with phase 3 excluded.
