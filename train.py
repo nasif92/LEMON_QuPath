@@ -84,12 +84,23 @@ def main():
     ap.add_argument("--batch_size", type=int, default=10000)
     ap.add_argument("--epochs", type=int, default=200)
     ap.add_argument("--reweight_power", type=float, default=0.5, help="class sampling weight 1/n_class**p")
+    ap.add_argument("--slide_norm", choices=["none", "center", "z"], default="none",
+                    help="after the global z-score, centre (center) or centre+scale (z) every slide's features with that "
+                         "slide's own mean/sd over the nuclei in the set being scored (no labels used)")
+    ap.add_argument("--slide_norm_stats", choices=["scored", "all"], default="scored",
+                    help="where the per-slide mean/sd come from: the nuclei being scored (scored) or every detection in "
+                         "the slide's QuPath export (all; QuPath features only, cached under <cache_dir>/slide_stats)")
+    ap.add_argument("--cv_folds", type=int, default=0,
+                    help="split TRAINING slides into this many folds; same fixed assignment as train_partition.py")
+    ap.add_argument("--fold", type=int, default=0, help="training-slide fold to hold out (0 .. cv_folds-1)")
+    ap.add_argument("--skip_test", action="store_true", help="do not score the reference / labelled-binary slides")
     ap.add_argument("--holdout_frac", type=float, default=0.0, help="training slides held out, monitoring only")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--device", default="")
     ap.add_argument("--cache_dir", default=P.CACHE_DIR)
     ap.add_argument("--no_labelled", action="store_true", help="do not score the labelled-binary test set")
     ap.add_argument("--out", default=None, help="save the final model here (default: do not save)")
+    ap.add_argument("--save_pred", default=None, help="save labelled-binary predictions as CSV (for export_geojson.py and analysis)")
     a = ap.parse_args()
 
     torch.manual_seed(a.seed); np.random.seed(a.seed)
@@ -97,7 +108,7 @@ def main():
     classes = list(a.classes)
     c2i = {c: i for i, c in enumerate(classes)}
     print(f"input={a.input}  subtypes={a.subtypes}  feature_set={a.feature_set}  lemon_pca={a.lemon_pca}  "
-          f"seed={a.seed}  device={dev}")
+          f"seed={a.seed}  slide_norm={a.slide_norm}/{a.slide_norm_stats}  device={dev}")
 
     # ------------------------------------------------------------- nuclei
     tr = D.label_and_filter(D.load_training(a.subtypes, a.cache_dir), classes, "train")
@@ -115,7 +126,13 @@ def main():
     print("  no slide overlap between training and reference slides")
 
     hold = np.zeros(len(tr), bool)
-    if a.holdout_frac > 0:
+    if a.cv_folds:
+        slides = sorted(tr["slide_uid"].unique())
+        np.random.RandomState(0).shuffle(slides)                 # identical to train_partition.py
+        held = [s_ for i, s_ in enumerate(slides) if i % a.cv_folds == a.fold]
+        hold = tr["slide_uid"].isin(held).to_numpy()
+        print(f"  CV fold {a.fold}/{a.cv_folds}: holding out {len(held)} training slides: {held}")
+    elif a.holdout_frac > 0:
         slides = sorted(tr["slide_uid"].unique())
         np.random.RandomState(a.seed).shuffle(slides)
         held = set(slides[:max(1, int(len(slides) * a.holdout_frac))])
@@ -127,6 +144,26 @@ def main():
                                     tumor_frac=("_label", lambda s: (s == "Tumor").mean())).round(3).to_string())
     print(f"reference (annotated): {len(te)} nuclei | {te['slide_uid'].nunique()} slides")
     print(f"reference (labelled-binary): {len(tl)} nuclei | {tl['slide_uid'].nunique()} slides")
+
+    def slide_norm(Z, d, stats=None):
+        """per-slide centring (and scaling) of already globally z-scored features.
+        stats: {slide_uid: (mean, sd)} in the same z-scored units (whole-slide); None = use the rows of Z itself."""
+        if a.slide_norm == "none" or not len(d):
+            return Z
+        Z = Z.copy()
+        for uid, ix in d.groupby("slide_uid").indices.items():
+            if stats is None:
+                m, sdv = Z[ix].mean(0), Z[ix].std(0)
+            else:
+                m, sdv = stats[uid]
+            Z[ix] = Z[ix] - m
+            if a.slide_norm == "z":
+                sdv = np.where(sdv < 1e-6, 1.0, sdv)
+                Z[ix] = Z[ix] / sdv
+        return Z
+
+    if a.slide_norm_stats == "all" and a.slide_norm != "none" and a.input != "qupath":
+        print("  NOTE: whole-slide normalisation is applied to the QuPath block only (no whole-slide LEMON embeddings)")
 
     # ------------------------------------------------------------- inputs (all statistics from training rows)
     blocks = {"tr": [], "va": [], "te": [], "tl": []}
@@ -148,13 +185,30 @@ def main():
         X = {k: d.reindex(columns=cols).astype(np.float64).fillna(med).to_numpy()
              for k, d in (("tr", tr), ("va", va), ("te", te), ("tl", tl))}
         mu, sd = X["tr"].mean(0), X["tr"].std(0); sd[sd == 0] = 1
-        for k in X:
-            blocks[k].append(np.clip((X[k] - mu) / sd, -20, 20))
+        ws = None
+        if a.slide_norm != "none" and a.slide_norm_stats == "all":
+            import slide_stats as SS
+            raw = SS.whole_slide_stats([tr, va, te, tl], cols, a.subtypes, a.cache_dir)
+            fill = med.to_numpy()
+            ws = {u: (np.where(np.isfinite(m), (m - mu) / sd, (fill - mu) / sd), np.where(np.isfinite(s), s / sd, 1.0))
+                  for u, (m, s, _) in raw.items()}
+            print("  whole-slide vs scored-nuclei mean (distance in global-z units, larger = the scored nuclei are "
+                  "unrepresentative of their slide):")
+            for nm, dd, k in (("train", tr, "tr"), ("reference (annotated)", te, "te"), ("labelled-binary", tl, "tl")):
+                if not len(dd):
+                    continue
+                Zk = (X[k] - mu) / sd
+                dist = {u: float(np.linalg.norm(Zk[ix].mean(0) - ws[u][0]) / np.sqrt(len(cols)))
+                        for u, ix in dd.groupby("slide_uid").indices.items()}
+                print(f"    {nm:<22} median {np.median(list(dist.values())):.3f}  max {max(dist.values()):.3f}"
+                      + ("" if k == "tr" else "  " + "  ".join(f"{u.split(':')[-1][:12]}={v:.2f}" for u, v in sorted(dist.items()))))
+        for k, dd in (("tr", tr), ("va", va), ("te", te), ("tl", tl)):
+            blocks[k].append(np.clip(slide_norm(np.clip((X[k] - mu) / sd, -20, 20), dd, ws), -20, 20))
         info.update(qupath_cols=cols, qupath_medians=med.to_numpy(), qupath_mu=mu, qupath_sd=sd)
         print(f"  QuPath: {len(cols)} features ({a.feature_set})")
     if a.input in ("lemon", "fusion"):
         idx = D.EmbeddingIndex(a.lemon)
-        E = {k: idx.lookup(d, k).astype(np.float64) if len(d) else np.zeros((0, idx.dim))
+        E = {k: idx.lookup(d, k).astype(np.float32) if len(d) else np.zeros((0, idx.dim))
              for k, d in (("tr", tr), ("va", va), ("te", te), ("tl", tl))}
         if a.lemon_pca:
             from sklearn.decomposition import PCA
@@ -163,19 +217,23 @@ def main():
             info.update(pca_components=pca.components_, pca_mean=pca.mean_)
             print(f"  LEMON PCA {idx.dim} -> {a.lemon_pca} (explained variance {pca.explained_variance_ratio_.sum():.3f})")
         mu, sd = E["tr"].mean(0), E["tr"].std(0); sd[sd == 0] = 1
-        for k in E:
-            blocks[k].append(np.clip((E[k] - mu) / sd, -20, 20))
+        for k, dd in (("tr", tr), ("va", va), ("te", te), ("tl", tl)):
+            Ek = np.clip((E[k] - mu) / sd, -20, 20)
+            blocks[k].append(Ek if a.slide_norm_stats == "all" else np.clip(slide_norm(Ek, dd), -20, 20))
         info.update(lemon_meta=idx.meta, lemon_mu=mu, lemon_sd=sd)
         print(f"  LEMON: {E['tr'].shape[1]} dims ({idx.meta})")
 
     to_t = lambda b: torch.from_numpy(np.concatenate(b, 1).astype(np.float32)).to(dev)
     Xtr, Xte = to_t(blocks["tr"]), to_t(blocks["te"])
-    Xtl = to_t(blocks["tl"]) if len(tl) else None
+    Xtl = torch.from_numpy(np.concatenate(blocks["tl"], 1).astype(np.float32, copy=False)) if len(tl) else None
     Xva = to_t(blocks["va"]) if len(va) else None
     ytr = torch.as_tensor(tr["_label"].map(c2i).to_numpy(), device=dev)
     yte = te["_label"].map(c2i).to_numpy()
     ytl = tl["_label"].map(c2i).to_numpy()
     print(f"  model input: {Xtr.shape[1]} columns")
+    if a.slide_norm != "none" and a.slide_norm_stats == "scored":
+        _m = np.abs(np.stack([Xtr.cpu().numpy()[ix].mean(0) for ix in tr.groupby("slide_uid").indices.values()])).max()
+        print(f"  slide_norm={a.slide_norm}: largest per-slide feature mean in training = {_m:.2e} (≈0 expected)")
 
     # ------------------------------------------------------------- train
     model = MLP(Xtr.shape[1], len(classes), a.hidden, a.dropout).to(dev)
@@ -190,7 +248,7 @@ def main():
     def predict(X):
         model.eval()
         with torch.no_grad():
-            return torch.cat([model(X[i:i + 50000]) for i in range(0, len(X), 50000)])
+            return torch.cat([model(X[i:i + 50000].to(dev)) for i in range(0, len(X), 50000)])
 
     for ep in range(1, a.epochs + 1):
         model.train()
@@ -212,14 +270,15 @@ def main():
             print(msg + f"  lr={opt.param_groups[0]['lr']:.2e}")
 
     # ------------------------------------------------------------- evaluate + save
+    res_v, per_v = {}, {}
     if Xva is not None:
-        report("HOLDOUT (monitoring)", va["_label"].map(c2i).to_numpy(), predict(Xva).argmax(1).cpu().numpy(),
-               classes, va["subtype"].to_numpy(), va["slide_uid"].to_numpy())
-    pred = predict(Xte).argmax(1).cpu().numpy()
-    res, per_slide = report("EXTERNAL TEST", yte, pred, classes, te["subtype"].to_numpy(), te["slide_uid"].to_numpy())
-
-    res_l, per_slide_l = {}, {}
-    if Xtl is not None:
+        res_v, per_v = report("CV HOLDOUT" if a.cv_folds else "HOLDOUT (monitoring)", va["_label"].map(c2i).to_numpy(),
+                              predict(Xva).argmax(1).cpu().numpy(), classes, va["subtype"].to_numpy(), va["slide_uid"].to_numpy())
+    res, per_slide, res_l, per_slide_l = {}, {}, {}, {}
+    if not a.skip_test:
+        pred = predict(Xte).argmax(1).cpu().numpy()
+        res, per_slide = report("EXTERNAL TEST", yte, pred, classes, te["subtype"].to_numpy(), te["slide_uid"].to_numpy())
+    if Xtl is not None and not a.skip_test:
         res_l, per_slide_l = report("EXTERNAL TEST (labelled-binary)", ytl, predict(Xtl).argmax(1).cpu().numpy(), classes,
                                     tl["subtype"].to_numpy(), tl["slide_uid"].to_numpy())
 
@@ -229,11 +288,23 @@ def main():
                     "n_inputs": Xtr.shape[1], **info}, a.out)
         print(f"\nSaved final-epoch model -> {a.out}")
     print("RESULT " + json.dumps({"input": a.input, "feature_set": a.feature_set if a.input != "lemon" else None,
-                                  "lemon_pca": a.lemon_pca if a.input != "qupath" else None, "seed": a.seed,
+                                  "lemon_pca": a.lemon_pca if a.input != "qupath" else None, "seed": a.seed, "slide_norm": a.slide_norm, "slide_norm_stats": a.slide_norm_stats,
+                                  "cv_folds": a.cv_folds, "fold": a.fold, "subtypes": a.subtypes,
+                                  "holdout_slide_mean": res_v if a.cv_folds else {}, "holdout_per_slide": per_v if a.cv_folds else {},
                                   "n_inputs": int(Xtr.shape[1]), "slide_mean": res, "per_slide": per_slide,
-                                  "slide_mean_labelled": res_l, "per_slide_labelled": per_slide_l,
+                                "slide_mean_labelled": res_l, "per_slide_labelled": per_slide_l,
+                                  "n_per_slide": te.groupby("slide_uid").size().to_dict(),
+                                  "n_per_slide_labelled": tl.groupby("slide_uid").size().to_dict() if len(tl) else {},
                                   "out": a.out}))
 
-
+    if a.save_pred and Xtl is not None:
+        p = torch.softmax(predict(Xtl), 1)[:, 0].cpu().numpy()
+        keep = [c for c in tl.columns if c in ("nucleus_id", "det_index", "det_uuid", "cx_wsi", "cy_wsi")]
+        out = tl[["subtype", "wsi_name", "slide_uid"] + keep].copy()
+        out["label"] = tl["_label"].to_numpy()
+        out["pred"] = np.where(p > 0.5, classes[0], classes[1])
+        out["p_tumor"] = p.round(4)
+        out.to_csv(a.save_pred, index=False)
+        print(f"  saved {len(out):,} labelled predictions -> {a.save_pred}")
 if __name__ == "__main__":
     main()
