@@ -264,6 +264,65 @@ Larger groups do not help, and centring does not change the set model (it alread
 
 Reference figures for the set models come from the set-transformer project (3 seeds); cross-validation figures for them are seed 42. Gains based on slide-relative statistics carry over; gains based on the tissue around a nucleus (LEMON, spatial groups) do not. One explanation is that the training annotations are large single-class regions, so surrounding tissue predicts the region label within the training slides; this is a hypothesis and has not been tested.
 
+## All detections, LEMON alone and fusion (30 November to 1 December)
+
+On every classified detection of the 18 reference slides, fusion does not beat centred QuPath: Ki67 -2.1, ER -0.3, PR +0.1 points. Slide-mean accuracy, mean over seeds 42, 43 and 44. QuPath is the 108 `all_derived` features; fusion is QuPath plus the two-scale 10 + 50 µm ViT-S/8 embeddings (768 dims, no PCA, 876 inputs); centred means whole-slide centring of the QuPath block only.
+
+### Test set
+
+The earlier labelled-binary test used about 3 to 5 thousand nuclei per slide for Ki67 and ER (about 5% of each slide); that subset is superseded. Every detection of the 6 reference slides per stain was embedded at both scales (about 1 hour for all six jobs) and scored: Ki67 3,004,058, ER 2,817,438 and PR 2,704,476 nuclei. The labels are another classifier's Tumor / Non Tumor calls (Ghost and BadTissue dropped), not pathologist labels, so these numbers measure agreement with that classifier. Which model produced the labels is not yet confirmed. A duplicate ER detection file for CIS24-000938 is excluded, so every stain has 6 slides.
+
+### Fusion and QuPath, all detections vs annotated regions
+
+| Stain | Test set | QuPath | QuPath centred | LEMON alone (MLP) | Fusion | Fusion centred |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ki67 | All detections | 76.42 | 83.48 | 76.95 | 77.51 | 81.40 |
+| Ki67 | Annotated regions | 83.06 | 87.29 | 84.90 | 84.30 | 87.91 |
+| ER | All detections | 90.28 | 89.40 | 87.38 | 88.84 | 89.07 |
+| ER | Annotated regions | 95.84 | 95.58 | 91.72 | 94.54 | 94.62 |
+| PR | All detections | 88.12 | 89.25 | 85.39 | 86.23 | 89.34 |
+| PR | Annotated regions | 92.90 | 92.95 | 94.38 | 94.64 | 95.71 |
+
+Fusion minus QuPath (uncentred / centred): Ki67 +1.2 / +0.6 on annotated regions and +1.1 / -2.1 on all detections; ER -1.3 / -1.0 and -1.4 / -0.3; PR +1.7 / +2.8 and -1.9 / +0.1. PR has the largest swing between the two test sets. Differences under about 1 point are within noise with 6 slides. Centring helps Ki67 most (QuPath +7.1 on all detections), is neutral for PR and slightly negative for ER.
+
+The fusion models here use two-scale LEMON without PCA, unlike the PCA-64 `fus_` runs in the set-transformer project; the numbers are not interchangeable.
+
+### LEMON alone: linear probe and MLP
+
+The LEMON authors evaluate frozen embeddings with a linear probe, so I ran logistic regression (standardised, class weights, C chosen by the same slide-grouped 5-fold CV on training slides) next to the MLP on the same input. Slide-mean accuracy; the MLP is the full 768-dim input, 3 seeds.
+
+| Stain | Input | Probe: CV | Probe: annotated | Probe: all detections | MLP: annotated | MLP: all detections |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ki67 | 10 µm | 83.30 | 81.33 | 74.52 |  |  |
+| Ki67 | 10 + 50 µm | 87.96 | 83.99 | 76.94 | 84.90 | 76.95 |
+| ER | 10 µm | not recorded | 87.00 | 83.81 |  |  |
+| ER | 10 + 50 µm | 90.15 | 92.00 | 86.70 | 91.72 | 87.38 |
+| PR | 10 µm | 85.97 | 90.13 | 84.46 |  |  |
+| PR | 10 + 50 µm | 88.13 | 93.06 | 84.53 | 94.38 | 85.39 |
+
+The MLP is within about 1 point of the linear probe on every stain and test set, so the classifier head is not what limits LEMON. Adding the 50 µm crop to the probe gains +2.7 (Ki67), +5.0 (ER) and +2.9 (PR) on annotated regions, but only +2.4, +2.9 and +0.1 on all detections. With 10 µm alone LEMON is below uncentred QuPath on every stain. LEMON alone does not beat centred QuPath, except PR on annotated regions (94.38 against 92.95, a tie within noise). CIS24-000938 is weak for LEMON on all detections in all three stains (MLP: Ki67 73.0, ER 70.2, PR 77.0, against 92.4, 84.8 and 94.6 on its annotated regions); the cause was not identified.
+
+### Why centring changes Ki67 so much
+
+QuPath MLP, Ki67, seed 42, all detections, predicted Tumor fraction and accuracy, uncentred to centred.
+
+| Slide | True Tumor fraction | Predicted fraction | Accuracy | AUC |
+| --- | --- | --- | --- | --- |
+| CIS24-000938 | 0.54 | 0.32 to 0.59 | 74.4 to 86.3 | 0.925 to 0.936 |
+| FHS24-019049 | 0.42 | 0.23 to 0.45 | 70.4 to 73.4 | 0.777 to 0.813 |
+| MIS24-007597 | 0.67 | 0.38 to 0.67 | 66.2 to 84.9 | 0.833 to 0.916 |
+| PLS24-009859 | 0.35 | 0.59 to 0.36 | 75.2 to 92.8 | 0.969 to 0.977 |
+| RDS24-012921 | 0.25 | 0.15 to 0.37 | 83.3 to 77.9 | 0.863 to 0.870 |
+| RVS24-009627 | 0.68 | 0.66 to 0.63 | 86.5 to 85.4 | 0.925 to 0.922 |
+
+Most of the jump is a threshold shift: on CIS24 and PLS24 the uncentred model already ranks nuclei well (AUC 0.93 and 0.97) but calls the wrong share Tumor, and centring moves the cut-off back. PLS24 (the 15-point jump on annotated regions, 82.5 to 97.6) is reproduced and is correct. The largest shifts between a slide's whole-slide mean and the training mean are in the smoothed 50 and 75 µm context features, in stain intensity (PLS24 smoothed DAB Min +1.76 and Mean +1.45 training SD; RDS24 smoothed Hematoxylin Min +2.05). RDS24's annotated nuclei differ strongly from its whole slide, so centring over-corrects them. The explanation that the MLP leans on context features carrying a slide-level stain offset is a hypothesis; the test without those features has not been run. Centring is per-feature, per-slide mean subtraction using all detections of the slide and no labels, not stain normalisation of the image.
+
+### Literature check and next steps
+
+The LEMON paper (Chadoutaud et al., arXiv 2603.25802) trained on about 10 million H&E cell crops from TCGA at 40x, expects 40 x 40 px crops at 0.25 µm/px, and evaluates with logistic or ridge regression on frozen embeddings; it does not combine them with handcrafted features. No published recipe was found for a deep MLP on LEMON or for LEMON plus handcrafted fusion. A full search of papers citing LEMON or Nuc2Vec has not been done; two citing papers were found (arXiv 2611.26316 and 2611.19325).
+
+Planned and not run: a Y-shaped fusion network with a QuPath branch (108, 96, 48) and a LEMON branch (768, 384, 192, 96, 48) merged before the final layers, then cross-attention fusion if it helps. The edit to `train.py` has been specified but its application has not been confirmed.
+
 ## Earlier QuPath-only experiments (Ki67)
 
 Neighbourhood features carry most of the signal in QuPath alone, and no mixture-of-experts variant beat a single MLP. Ki67 slide-mean accuracy on the same 6 reference slides, 3 seeds, trained on 28 slides with no holdout.
@@ -299,7 +358,7 @@ Cross-validation supports a LEMON gain and the reference slides do not; both res
 - Crop sizes and the two-scale input were chosen by cross-validation on the training slides, so those numbers are somewhat optimistic. The reference slides were not used for any choice.
 - The crop-size sweep is one seed (42) and one fold split; only the final 10 + 50 µm cross-validation used three seeds. No paired tests were run between crop sizes.
 - LEMON was trained on H&E, not IHC, and is used frozen. No other frozen encoder was tried, so the result says a pretrained histology embedding helps in cross-validation, not that LEMON is the best choice.
-- Nuclei scored against the labelled-binary classification labels (2.76 million nuclei) were not embedded, so that test set has not been scored.
+- The all-detection test set uses another classifier's labels rather than pathologist labels, so it measures agreement with that classifier; which model produced them is not yet confirmed.
 - ER is near its ceiling (about 0.90 in cross-validation, 0.95 on the reference slides), so there was little room to gain.
 - The own-nucleus comparison was added after seeing results, and the combined-stain training result for ER differs from per-stain training.
 
@@ -309,8 +368,8 @@ Cross-validation supports a LEMON gain and the reference slides do not; both res
 - Check the two slides that are worst for both models: Ki67 RDS24-012921 and Ki67 FHS24-019049 (fusion loses 6.3 and 2.2 points on them).
 - If a shift is found, try stain normalisation before extraction and judge it by cross-validation.
 - Compare against another frozen encoder to see how much of the gain is specific to LEMON.
-- Decide whether to score a subsample of the labelled-binary nuclei.
+- Confirm which classifier produced the detections-binary labels used as the all-detection test set.
 - Decide whether to report the per-stain or combined-stain own-nucleus baseline.
-- Run whole-slide centring for ER and PR in this project (only Ki67 so far).
+- Whole-slide centring for ER and PR is done (see the all-detection section). Still open: QuPath without the smoothed context features, and the Y-shaped fusion network.
 - Boundary split: compare fusion and QuPath on nuclei near the other class against nuclei deep inside a region, in cross-validation and on the reference slides, to test whether LEMON's cross-validation gain comes from the annotation layout.
 - Record the number of slides per annotation phase, and check the cross-validation gain with phase 3 excluded.
