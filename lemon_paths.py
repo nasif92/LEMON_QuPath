@@ -56,8 +56,10 @@ REFERENCE_SETS = {
              "annotations": _cfg("ref_set_ann_ki67", _QP + "qp-6_reference_slides-no_artifacts-no_cells-ki67/annotations-labeled")},
 }
 
-# Second test set: every detection on the reference slides labelled by its own classification (Tumor / Non Tumor),
-# from the '-labeled-binary' folders (PR: its detections-binary folder). Scored in addition to the annotated nuclei.
+# Second test set: EVERY detection on the reference slides, labelled by its own classification (Tumor / Non-Tumor;
+# collapse_label maps both spellings). It comes from each stain's 'detections-binary' folder, the same files the
+# annotated test set is cut from. The '-labeled-binary' folders (config.ref_set_er / ref_set_ki67) hold only the
+# ~5% of detections near the annotations, so they are NOT used here. Scored in addition to the annotated nuclei.
 def _first_defined(*names):
     for n in names:
         if getattr(_cf, n, None):
@@ -65,11 +67,7 @@ def _first_defined(*names):
     return None
 
 
-# PR: its detections-binary folder already carries Tumor / Non-Tumor classifications (collapse_label maps both).
-REFERENCE_LABELLED = {"ER": _first_defined("ref_set_er"),
-                      "PR": _first_defined("ref_set_pr", "ref_set_pr_all_detections"),
-                      "Ki67": _first_defined("ref_set_ki67")}
-REFERENCE_LABELLED = {k: v for k, v in REFERENCE_LABELLED.items() if v}
+REFERENCE_LABELLED = {st: v["detections"] for st, v in REFERENCE_SETS.items()}
 
 # ---------------------------------------------------------------- this project's own files
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
