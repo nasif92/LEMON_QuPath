@@ -6,11 +6,13 @@ Nov 23, 2026 · @Nasif Hossain
 
 Frozen LEMON embeddings improve on QuPath alone in cross-validation on the 86 training slides (+4.3 points slide-mean accuracy with a two-scale 10 + 50 µm crop, p < 0.001), but not on the 18 untouched reference slides (+0.06 points, p = 0.93). The reference slides are the cleaner test, so no LEMON gain on held-out cases has been shown. Earlier 10 µm results on the reference slides: +0.4 points over all 108 QuPath features (p = 0.49), and LEMON alone about +2.3 over QuPath's own-nucleus features.
 
+**Update, 3 December.** After the phase 1 annotation update, QuPath-only and fusion were re-run on the new training sets (30 slides per stain, 90 in total). The numbers move by under 1 point in almost every cell and the conclusion stays: fusion beats centred QuPath clearly only on PR (+2.9 points on annotated regions, +0.5 on all detections); on Ki67 it wins on annotated regions (+1.0) and loses on all detections (-1.7), and on ER it is slightly worse on both (-0.9, -0.6). Details are in the section "Phase 1 annotation update and re-run".
+
 **Task.** Tumor vs Non Tumor classification of nuclei in ER, PR and Ki67 IHC breast cancer slides. Other labels (Ghost, Normal Epithelium, MIXED, Artifact, BadTissue) are dropped.
 
 **Test data.** 18 reference slides, never used for training or tuning: 6 cases, each stained for ER, PR and Ki67. Test nuclei: Ki67 20,769, PR 10,016, ER 16,072.
 
-**Training data.** One model per stain, trained on annotation phases 1 to 3 with the updated phase 2 and phase 3 annotations: Ki67 179,999 nuclei (28 slides), PR 120,900 (28), ER 167,045 (30). The first 10 µm reference run, reported below, used the earlier annotation set (Ki67 185,526, PR 123,231, ER 170,590).
+**Training data.** One model per stain, trained on annotation phases 1 to 3 with the phase 1 annotations updated on 2 December: Ki67 171,197 nuclei (30 slides), PR 172,655 (30), ER 152,932 (30). Before that update the training sets were Ki67 179,999 nuclei (28 slides), PR 120,900 (28), ER 167,045 (30); the cross-validation, the 10 µm reference results and the LEMON-alone results below were run on those older sets. The first 10 µm reference run, reported below, used the earlier annotation set (Ki67 185,526, PR 123,231, ER 170,590).
 
 **Model.** MLP with hidden layers 96-48-24-12-6, dropout 0.5, learning rate 1e-4, batch 10,000, class reweighting power 0.5, 200 epochs with a cosine schedule, final epoch kept. Three seeds (42, 43, 44).
 
@@ -268,6 +270,8 @@ Reference figures for the set models come from the set-transformer project (3 se
 
 On every classified detection of the 18 reference slides, fusion does not beat centred QuPath: Ki67 -2.1, ER -0.3, PR +0.1 points. Slide-mean accuracy, mean over seeds 42, 43 and 44. QuPath is the 108 `all_derived` features; fusion is QuPath plus the two-scale 10 + 50 µm ViT-S/8 embeddings (768 dims, no PCA, 876 inputs); centred means whole-slide centring of the QuPath block only.
 
+The tables in this section were produced before the phase 1 update, on the training sets of 179,999, 120,900 and 167,045 nuclei. The re-run on the updated training sets is in the section "Phase 1 annotation update and re-run" and changes the QuPath and fusion numbers by under 1 point on annotated regions.
+
 ### Test set
 
 The earlier labelled-binary test used about 3 to 5 thousand nuclei per slide for Ki67 and ER (about 5% of each slide); that subset is superseded. Every detection of the 6 reference slides per stain was embedded at both scales (about 1 hour for all six jobs) and scored: Ki67 3,004,058, ER 2,817,438 and PR 2,704,476 nuclei. The labels are another classifier's Tumor / Non Tumor calls (Ghost and BadTissue dropped), not pathologist labels, so these numbers measure agreement with that classifier. Which model produced the labels is not yet confirmed. A duplicate ER detection file for CIS24-000938 is excluded, so every stain has 6 slides.
@@ -321,7 +325,70 @@ Most of the jump is a threshold shift: on CIS24 and PLS24 the uncentred model al
 
 The LEMON paper (Chadoutaud et al., arXiv 2603.25802) trained on about 10 million H&E cell crops from TCGA at 40x, expects 40 x 40 px crops at 0.25 µm/px, and evaluates with logistic or ridge regression on frozen embeddings; it does not combine them with handcrafted features. No published recipe was found for a deep MLP on LEMON or for LEMON plus handcrafted fusion. A full search of papers citing LEMON or Nuc2Vec has not been done; two citing papers were found (arXiv 2611.26316 and 2611.19325).
 
-Planned and not run: a Y-shaped fusion network with a QuPath branch (108, 96, 48) and a LEMON branch (768, 384, 192, 96, 48) merged before the final layers, then cross-attention fusion if it helps. The edit to `train.py` has been specified but its application has not been confirmed.
+The Y-shaped fusion network (QuPath branch 108, 96, 48; LEMON branch 768, 384, 192, 96, 48; merged before the final layers) was run on Ki67 and did not help, so it and the cross-attention variant are not pursued (see the phase 1 section below).
+
+## Phase 1 annotation update and re-run (2 to 3 December)
+
+Re-running QuPath-only and fusion on the updated phase 1 annotations changes the slide-mean accuracies by under 1 point on annotated regions, so the LEMON conclusion stands: fusion helps clearly only on PR. Reference slides are unchanged (6 per stain: Ki67 20,769, PR 10,016, ER 16,072 annotated nuclei; all detections as before), so old and new runs are scored on the same test nuclei and any difference comes from the training data.
+
+### What changed in the training data
+
+| Stain | Training nuclei, new (old) | Training slides, new (old) | Tumor fraction, new (old) |
+| --- | --- | --- | --- |
+| Ki67 | 171,197 (179,999) | 30 (28) | 0.462 (0.431) |
+| PR | 172,655 (120,900) | 30 (28) | 0.385 (0.417) |
+| ER | 152,932 (167,045) | 30 (30) | 0.408 (0.386) |
+
+The export added two slides each for Ki67 and PR and also relabelled or trimmed existing regions: PR gained 43% more nuclei, and Ki67 and ER lost 5% and 8%, mostly Non Tumor nuclei. The class balance moved by about 3 points or less. There are now 30 training slides for every stain (90 in total), and the 86-slide cross-validation above was not re-run.
+
+The LEMON embeddings were re-extracted for every nucleus (training, reference and all detections) at both scales from rebuilt per-stain manifests, about 1 hour for the six jobs. For Ki67, the 3,183,055 nuclei present in both the old and new files match to cosine similarity 0.999999 or higher (largest single-value difference 6e-3), so the extraction is reproducible; 12,969 nuclei are new. The old per-stain files also held the annotated nuclei of the other two stains (314,033 rows for Ki67); the new files hold only their own stain, and nothing in the fusion runs depended on those rows.
+
+### QuPath and fusion on the updated training sets
+
+Slide-mean accuracy, mean over seeds 42, 43 and 44; the value before the update is in brackets. Fusion is QuPath plus the two-scale 10 + 50 µm embeddings (876 inputs, no PCA); centred is whole-slide centring of the QuPath block.
+
+| Stain | Test set | QuPath | QuPath centred | Fusion | Fusion centred | Fusion minus QuPath, centred |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ki67 | Annotated regions | 82.80 (83.06) | 87.46 (87.29) | 84.76 (84.30) | 88.42 (87.91) | +0.96 |
+| Ki67 | All detections | 76.76 (76.42) | 83.84 (83.48) | 78.14 (77.51) | 82.19 (81.40) | -1.65 |
+| PR | Annotated regions | 93.62 (92.90) | 93.01 (92.95) | 94.38 (94.64) | 95.87 (95.71) | +2.86 |
+| PR | All detections | 88.11 (88.12) | 88.95 (89.25) | 85.81 (86.23) | 89.48 (89.34) | +0.53 |
+| ER | Annotated regions | 95.63 (95.84) | 95.61 (95.58) | 93.99 (94.54) | 94.71 (94.62) | -0.90 |
+| ER | All detections | 89.96 (90.28) | 89.72 (89.40) | 88.91 (88.84) | 89.10 (89.07) | -0.62 |
+
+- The update moves centred QuPath by +0.2, +0.1 and +0.0 points on annotated regions (Ki67, PR, ER) and by +0.4, -0.3 and +0.3 on all detections. Centred fusion moves by +0.5, +0.2 and +0.1 on annotated regions and +0.8, +0.1 and +0.0 on all detections.
+- Centring still matters most for Ki67 (QuPath +4.7 on annotated regions and +7.1 on all detections) and is neutral for PR and ER on annotated regions.
+- Fusion versus centred QuPath: PR is the only stain where fusion is ahead on both test sets; Ki67 is ahead on annotated regions only; ER is behind on both. With 6 reference slides and 3 seeds, differences under about 1 point are within noise, so only the PR annotated gain (+2.9) is solid.
+- The old ER centred all-detection value in the table (89.40) is the one reported earlier in this document. The logs in `runs/lab_all` give 88.54 for the same configuration. The two have not been reconciled; against 88.54 the update would be +1.2 for that cell.
+
+Not re-run on the updated annotations: slide-grouped cross-validation, LEMON alone (linear probe and MLP), the ViT-B/8 and crop-size comparisons, and all set-transformer models. Their numbers still describe the old training sets.
+
+### Y-shaped fusion network (Ki67): no gain
+
+Two MLP branches (QuPath 108, 96, 48; LEMON 768, 384, 192, 96, 48) concatenated and passed through a head (96, 48, 24, 12, 6, 2) trained jointly with one loss (415,652 parameters). Ki67 only, three seeds, trained on the old training set of 179,999 nuclei.
+
+| Model | Annotated regions | All detections |
+| --- | --- | --- |
+| Fusion (plain MLP) | 84.30 | 77.51 |
+| Fusion, Y-shaped | 85.01 | 76.82 |
+| Fusion centred (plain MLP) | 87.91 | 81.40 |
+| Fusion centred, Y-shaped | 87.44 | 80.30 |
+| QuPath centred (for reference) | 87.29 | 83.48 |
+
+Uncentred, the Y network is +0.7 on annotated regions and -0.7 on all detections; centred it is -0.5 and -1.1. The centred loss on all detections comes mainly from PLS24-009859 (-6.8 points); the other five slides average -0.1. It stays below centred QuPath alone. The Y network and the cross-attention variant are not pursued; ER and PR were not run, and the Y network was not re-run on the updated phase 1 data.
+
+### Centring the LEMON block as well: no gain (Ki67)
+
+The `--lemon_center` option subtracts each slide's mean from the LEMON block too, using the embedded nuclei of that slide. Ki67, three seeds, old training set.
+
+| Model | Annotated regions | All detections |
+| --- | --- | --- |
+| Fusion centred, QuPath block only | 87.91 | 81.40 |
+| Fusion centred, LEMON block centred as well | 88.40 | 80.53 |
+| Y-shaped centred, QuPath block only | 87.44 | 80.30 |
+| Y-shaped centred, LEMON block centred as well | 87.65 | 78.62 |
+
+Centring the LEMON block adds 0.2 to 0.5 points on annotated regions and costs 0.9 to 1.7 on all detections. All detections is the main test here, because there the slide mean comes from the whole slide; on annotated regions the mean comes from the annotated nuclei, whose class mix biases it. The option is not used.
 
 ## Earlier QuPath-only experiments (Ki67)
 
@@ -370,6 +437,6 @@ Cross-validation supports a LEMON gain and the reference slides do not; both res
 - Compare against another frozen encoder to see how much of the gain is specific to LEMON.
 - Confirm which classifier produced the detections-binary labels used as the all-detection test set.
 - Decide whether to report the per-stain or combined-stain own-nucleus baseline.
-- Whole-slide centring for ER and PR is done (see the all-detection section). Still open: QuPath without the smoothed context features, and the Y-shaped fusion network.
+- Whole-slide centring for ER and PR is done (see the all-detection section). The Y-shaped fusion network was tried on Ki67 and did not help (see the phase 1 section below). QuPath without the smoothed context features will not be run, because the 108 features are always used.
 - Boundary split: compare fusion and QuPath on nuclei near the other class against nuclei deep inside a region, in cross-validation and on the reference slides, to test whether LEMON's cross-validation gain comes from the annotation layout.
 - Record the number of slides per annotation phase, and check the cross-validation gain with phase 3 excluded.
